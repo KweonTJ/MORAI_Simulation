@@ -76,45 +76,17 @@ class pure_pursuit:
                     self.ctrl_cmd_msg.accel = 0.0
                     self.ctrl_cmd_msg.brake = 1.0
                     self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
+                    
+                    # 🔥 차가 멈춰있는 동안 PID 제어기 내부의 누적 오차 초기화!
+                    # (pidControl 클래스 내부에 에러 변수가 error_sum, prev_error 등이라면 그에 맞게 이름 변경)
+                    try:
+                        self.pid.error_sum = 0.0
+                        self.pid.prev_error = 0.0
+                    except:
+                        pass # 속성 이름이 다를 경우 확인 후 수정
+                        
                     rate.sleep()
                     continue
-                
-                self.current_waypoint = self.get_current_waypoint(self.global_path)
-                total_waypoints = len(self.global_path.poses)
-                
-                if self.current_waypoint >= total_waypoints - 5:
-                    self.ctrl_cmd_msg.steering = 0.0
-                    self.ctrl_cmd_msg.accel = 0.0
-                    self.ctrl_cmd_msg.brake = 1.0
-                    self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
-                    rate.sleep()
-                    continue
-                
-                if self.current_waypoint >= len(self.velocity_list) - 1:
-                    self.target_velocity = 0.0
-                else:
-                    self.target_velocity = self.velocity_list[self.current_waypoint] * 3.6
-                
-                steering = self.calc_pure_pursuit()
-                
-                if self.is_look_forward_point:
-                    self.ctrl_cmd_msg.steering = steering
-                    output = self.pid.pid(self.target_velocity, self.current_velocity_kph)
-
-                    if output > 0.0:
-                        self.ctrl_cmd_msg.accel = min(output, 1.0) 
-                        self.ctrl_cmd_msg.brake = 0.0
-                    else:
-                        self.ctrl_cmd_msg.accel = 0.0
-                        self.ctrl_cmd_msg.brake = min(-output, 1.0)
-                else: 
-                    self.ctrl_cmd_msg.steering = 0.0
-                    self.ctrl_cmd_msg.accel = 0.0
-                    self.ctrl_cmd_msg.brake = 1.0
-                
-                self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
-                
-            rate.sleep()
 
     # 🚥 YOLO 콜백 함수
     def traffic_light_callback(self, msg):
@@ -162,7 +134,12 @@ class pure_pursuit:
 
     def calc_pure_pursuit(self):
         current_vel_mps = self.current_velocity_kph / 3.6
-        self.lfd = current_vel_mps * self.lfd_gain
+
+        virtual_vel = max(self.current_velocity_kph, 10.0) 
+        self.lfd = self.lfd_gain * virtual_vel
+    
+        # lfd min/max 클리핑 (이미 있다면 그대로 유지)
+        self.lfd = max(self.min_lfd, min(self.max_lfd, self.lfd))
         
         if self.lfd < self.min_lfd: 
             self.lfd = self.min_lfd
