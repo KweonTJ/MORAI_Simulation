@@ -3,12 +3,11 @@
 
 import rospy
 import rospkg
+import os
 from math import cos, sin, sqrt, pow, atan2
 from geometry_msgs.msg import Point, PoseStamped
 from nav_msgs.msg import Odometry, Path
 from morai_msgs.msg import CtrlCmd
-from std_msgs.msg import Int32
-
 import numpy as np
 from tf.transformations import euler_from_quaternion
 
@@ -16,13 +15,8 @@ class pure_pursuit:
     def __init__(self):
         rospy.init_node('pure_pursuit', anonymous=True)
         
-        # 📍 차량 상태 구독 (/odom 토픽)
-        rospy.Subscriber("/odom", Odometry, self.odom_callback)
+        rospy.Subscriber("odom", Odometry, self.odom_callback)
         self.ctrl_cmd_pub = rospy.Publisher('ctrl_cmd_0', CtrlCmd, queue_size=1)
-
-        # 🚥 YOLO 신호등 인식 결과 구독
-        self.is_started = False
-        rospy.Subscriber('/yolo_detections', Int32, self.traffic_light_callback)
 
         self.ctrl_cmd_msg = CtrlCmd()
         self.ctrl_cmd_msg.longlCmdType = 1
@@ -36,7 +30,8 @@ class pure_pursuit:
 
         self.vehicle_length = 1.0
         self.lfd = 8.0
-        self.min_lfd = 5.0
+        # 출발 시 과보정(연석 충돌) 방지를 위해 min_lfd를 6.5로 여유롭게 설정
+        self.min_lfd = 6.5 
         self.max_lfd = 30.0
         self.lfd_gain = 0.78
         self.target_velocity = 20.0
@@ -44,11 +39,11 @@ class pure_pursuit:
         self.pid = pidControl()
         self.global_path = Path()
 
-        rospack = rospkg.RosPack()
-        pkg_path = rospack.get_path('beginner_tutorials')
-        full_path = pkg_path + '/path/path.txt'
-
+        # 🔥 [경로 에러 완벽 해결] 절대 경로 지정 및 2열(x,y) 데이터 예외 처리
         try:
+            # 사용자의 실제 path.txt 위치 (수정하지 마세요)
+            full_path = '/home/a/catkin_ws/src/beginner_tutorials_answer/path/path.txt'
+
             with open(full_path, 'r') as f:
                 lines = f.readlines()
                 for line in lines:
@@ -56,11 +51,20 @@ class pure_pursuit:
                     pose = PoseStamped()
                     pose.pose.position.x = float(tmp[0])
                     pose.pose.position.y = float(tmp[1])
-                    pose.pose.position.z = float(tmp[2])
+                    
+                    # 💡 파일에 데이터가 2개(x, y)밖에 없을 때 튕기지 않도록 방어 (z=0.0)
+                    if len(tmp) >= 3:
+                        pose.pose.position.z = float(tmp[2])
+                    else:
+                        pose.pose.position.z = 0.0
+                        
                     self.global_path.poses.append(pose)
+                    
             self.is_path = True
+            print("\n✅ 텍스트 경로 로드 성공!\n")
+            
         except Exception as e:
-            pass
+            rospy.logerr(f"\n❌ 경로 로드 중 에러 발생: {e}\n")
 
         if self.is_path:
             self.vel_planning = velocityPlanning(self.target_velocity / 3.6, 0.15)
@@ -70,34 +74,50 @@ class pure_pursuit:
         while not rospy.is_shutdown():
             if self.is_path and self.is_odom:
                 
-                # 🚥 신호 대기 로직
-                if not self.is_started:
+                self.current_waypoint = self.get_current_waypoint(self.global_path)
+                
+                total_waypoints = len(self.global_path.poses)
+                
+                if self.current_waypoint >= total_waypoints - 5:
                     self.ctrl_cmd_msg.steering = 0.0
                     self.ctrl_cmd_msg.accel = 0.0
                     self.ctrl_cmd_msg.brake = 1.0
+                    print(f"\n Goal (Index: {self.current_waypoint}/{total_waypoints}) \n")
                     self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
                     
-                    # 🔥 차가 멈춰있는 동안 PID 제어기 내부의 누적 오차 초기화!
-                    # (pidControl 클래스 내부에 에러 변수가 error_sum, prev_error 등이라면 그에 맞게 이름 변경)
-                    try:
-                        self.pid.error_sum = 0.0
-                        self.pid.prev_error = 0.0
-                    except:
-                        pass # 속성 이름이 다를 경우 확인 후 수정
-                        
                     rate.sleep()
                     continue
+                
+                if self.current_waypoint >= len(self.velocity_list) - 1:
+                    self.target_velocity = 0.0
+                else:
+                    self.target_velocity = self.velocity_list[self.current_waypoint] * 3.6
+                
+                steering = self.calc_pure_pursuit()
+                
+                if self.is_look_forward_point:
+                    self.ctrl_cmd_msg.steering = steering
+                    output = self.pid.pid(self.target_velocity, self.current_velocity_kph)
 
-    # 🚥 YOLO 콜백 함수
-    def traffic_light_callback(self, msg):
-        if self.is_started:
-            return
-        TARGET_YOLO_CLASS = 3  
-        if msg.data == TARGET_YOLO_CLASS:
-            rospy.loginfo("🟢 [YOLO] '직좌 신호' 검출! 주행 시작")
-            self.is_started = True
+                    if output > 0.0:
+                        self.ctrl_cmd_msg.accel = min(output, 1.0) 
+                        self.ctrl_cmd_msg.brake = 0.0
+                    else:
+                        self.ctrl_cmd_msg.accel = 0.0
+                        self.ctrl_cmd_msg.brake = min(-output, 1.0)
+                else: 
+                    self.ctrl_cmd_msg.steering = 0.0
+                    self.ctrl_cmd_msg.accel = 0.0
+                    self.ctrl_cmd_msg.brake = 1.0
+                
+                print(f"[RUNNING] Progress: {self.current_waypoint}/{total_waypoints} | Target: {self.target_velocity:.1f}km/h | Current: {self.current_velocity_kph:.1f}km/h")
+                self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
+                
+            else:
+                print(f"[WAITING] 텍스트경로 로드: {self.is_path} | 시뮬레이터 연결(Odom): {self.is_odom}")
+                
+            rate.sleep()
 
-    # 📍 Odom 콜백 함수
     def odom_callback(self, msg):
         self.is_odom = True
         self.current_postion.x = msg.pose.pose.position.x
@@ -134,12 +154,7 @@ class pure_pursuit:
 
     def calc_pure_pursuit(self):
         current_vel_mps = self.current_velocity_kph / 3.6
-
-        virtual_vel = max(self.current_velocity_kph, 10.0) 
-        self.lfd = self.lfd_gain * virtual_vel
-    
-        # lfd min/max 클리핑 (이미 있다면 그대로 유지)
-        self.lfd = max(self.min_lfd, min(self.max_lfd, self.lfd))
+        self.lfd = current_vel_mps * self.lfd_gain
         
         if self.lfd < self.min_lfd: 
             self.lfd = self.min_lfd
@@ -154,7 +169,7 @@ class pure_pursuit:
         trans_matrix = np.array([
                 [cos(self.vehicle_yaw), -sin(self.vehicle_yaw), translation[0]],
                 [sin(self.vehicle_yaw), cos(self.vehicle_yaw), translation[1]],
-                [0                    , 0                    , 1             ]])
+                [0                    , 0                     , 1             ]])
 
         det_trans_matrix = np.linalg.inv(trans_matrix)
 
@@ -174,7 +189,13 @@ class pure_pursuit:
         
         if self.is_look_forward_point:
             theta = atan2(local_path_point[1], local_path_point[0])
-            steering = atan2((2 * self.vehicle_length * sin(theta)), self.lfd)
+            
+            # 현재 차량과 타겟 포인트 사이의 거리(dis) 계산 및 들여쓰기 완벽 반영
+            dis = sqrt(pow(self.forward_point.x - vehicle_position.x, 2) + pow(self.forward_point.y - vehicle_position.y, 2))
+            if dis < 1.0:
+                dis = 1.0
+                
+            steering = atan2((2 * self.vehicle_length * sin(theta)), dis)
         else:
             steering = 0.0
 
