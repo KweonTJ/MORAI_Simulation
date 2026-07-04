@@ -17,9 +17,16 @@ class pure_pursuit:
         rospy.init_node('pure_pursuit', anonymous=True)
 
         self.odom_topic = rospy.get_param("~odom_topic", "/odom")
-        self.cmd_topic = rospy.get_param("~cmd_topic", "ctrl_cmd_0")
+        self.cmd_topic = rospy.get_param("~cmd_topic", "/ctrl_cmd_0")
         self.yolo_topic = rospy.get_param("~yolo_topic", "/yolo_detections")
         self.path_file = rospy.get_param("~path_file", "path.txt")
+        self.longitudinal_mode = rospy.get_param("~longitudinal_mode", "velocity").lower()
+        if self.longitudinal_mode not in ["velocity", "pid_accel"]:
+            rospy.logwarn(
+                "[pure_pursuit_pid] unknown longitudinal_mode=%s, fallback to velocity",
+                self.longitudinal_mode
+            )
+            self.longitudinal_mode = "velocity"
 
         self.control_rate = rospy.get_param("~control_rate", 30.0)
         self.vehicle_length = rospy.get_param("~vehicle_length", 1.04)
@@ -46,7 +53,7 @@ class pure_pursuit:
         self.ctrl_cmd_pub = rospy.Publisher(self.cmd_topic, CtrlCmd, queue_size=1)
 
         self.ctrl_cmd_msg = CtrlCmd()
-        self.ctrl_cmd_msg.longlCmdType = 1
+        self.ctrl_cmd_msg.longlCmdType = 2
 
         self.is_odom = False 
         self.is_path = False
@@ -54,10 +61,16 @@ class pure_pursuit:
 
         self.forward_point = Point()
         self.current_postion = Point()
+        self.twist_velocity_kph = 0.0
+        self.pose_velocity_kph = 0.0
         self.current_velocity_kph = 0.0
+        self.current_velocity_source = "odom_pose_delta"
         self.current_steering = 0.0
         self.current_waypoint = -1
         self.vehicle_yaw = 0.0
+        self.prev_odom_time = None
+        self.prev_odom_x = None
+        self.prev_odom_y = None
 
         self.pid = pidControl()
         self.pid.controlTime = 1.0 / self.control_rate
@@ -81,14 +94,15 @@ class pure_pursuit:
                 "[pure_pursuit_pid] velocity planning ready: %d points, target %.1fkm/h",
                 len(self.velocity_list),
                 self.target_velocity
-            )
+        )
 
         rospy.loginfo(
-            "[pure_pursuit_pid] odom=%s cmd=%s yolo=%s start_gate=%s",
+            "[pure_pursuit_pid] odom=%s cmd=%s yolo=%s start_gate=%s longitudinal_mode=%s",
             self.odom_topic,
             self.cmd_topic,
             self.yolo_topic,
-            self.use_traffic_light_start
+            self.use_traffic_light_start,
+            self.longitudinal_mode
         )
 
         self.main_loop()
@@ -188,33 +202,19 @@ class pure_pursuit:
             self.current_steering = self.apply_steering_rate_limit(target_steering)
 
             target_velocity_kph = self.get_target_velocity_kph()
-            accel_cmd = self.pid.pid(target_velocity_kph, self.current_velocity_kph)
-
-            self.ctrl_cmd_msg.longlCmdType = 1
-            self.ctrl_cmd_msg.velocity = 0.0
-            self.ctrl_cmd_msg.steering = self.current_steering
-
-            if target_velocity_kph <= 0.1:
-                self.pid.reset()
-                self.ctrl_cmd_msg.accel = 0.0
-                self.ctrl_cmd_msg.brake = 1.0
-            elif accel_cmd >= 0.0:
-                self.ctrl_cmd_msg.accel = min(accel_cmd, 1.0)
-                self.ctrl_cmd_msg.brake = 0.0
-            else:
-                self.ctrl_cmd_msg.accel = 0.0
-                self.ctrl_cmd_msg.brake = min(abs(accel_cmd), 1.0)
-
-            self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
+            self.publish_drive_cmd(target_velocity_kph)
 
             rospy.loginfo_throttle(
                 0.5,
-                "[pure_pursuit_pid] wp=%d lfd=%.2f target=%.1fkm/h current=%.1fkm/h steering=%.3f accel=%.2f brake=%.2f",
+                "[pure_pursuit_pid] wp=%d lfd=%.2f target=%.1fkm/h current=%.1fkm/h(%s) steering=%.3f mode=%s velocity=%.1f accel=%.2f brake=%.2f",
                 self.current_waypoint,
                 self.lfd,
                 target_velocity_kph,
                 self.current_velocity_kph,
+                self.speed_source(),
                 self.current_steering,
+                self.longitudinal_mode,
+                self.ctrl_cmd_msg.velocity,
                 self.ctrl_cmd_msg.accel,
                 self.ctrl_cmd_msg.brake
             )
@@ -223,11 +223,42 @@ class pure_pursuit:
 
     def publish_stop(self):
         self.current_steering = 0.0
-        self.ctrl_cmd_msg.longlCmdType = 1
+        self.ctrl_cmd_msg.longlCmdType = 2 if self.longitudinal_mode == "velocity" else 1
         self.ctrl_cmd_msg.velocity = 0.0
         self.ctrl_cmd_msg.steering = 0.0
         self.ctrl_cmd_msg.accel = 0.0
         self.ctrl_cmd_msg.brake = 1.0
+        self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
+
+    def publish_drive_cmd(self, target_velocity_kph):
+        self.ctrl_cmd_msg.steering = self.current_steering
+
+        if target_velocity_kph <= 0.1:
+            self.pid.reset()
+            self.ctrl_cmd_msg.longlCmdType = 2 if self.longitudinal_mode == "velocity" else 1
+            self.ctrl_cmd_msg.velocity = 0.0
+            self.ctrl_cmd_msg.accel = 0.0
+            self.ctrl_cmd_msg.brake = 1.0
+            self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
+            return
+
+        if self.longitudinal_mode == "pid_accel":
+            accel_cmd = self.pid.pid(target_velocity_kph, self.current_velocity_kph)
+            self.ctrl_cmd_msg.longlCmdType = 1
+            self.ctrl_cmd_msg.velocity = 0.0
+            if accel_cmd >= 0.0:
+                self.ctrl_cmd_msg.accel = min(accel_cmd, 1.0)
+                self.ctrl_cmd_msg.brake = 0.0
+            else:
+                self.ctrl_cmd_msg.accel = 0.0
+                self.ctrl_cmd_msg.brake = min(abs(accel_cmd), 1.0)
+        else:
+            self.pid.reset()
+            self.ctrl_cmd_msg.longlCmdType = 2
+            self.ctrl_cmd_msg.velocity = target_velocity_kph
+            self.ctrl_cmd_msg.accel = 0.0
+            self.ctrl_cmd_msg.brake = 0.0
+
         self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
 
     def distance_to_finish(self):
@@ -263,15 +294,44 @@ class pure_pursuit:
     # 📍 Odom 콜백 함수
     def odom_callback(self, msg):
         self.is_odom = True
-        self.current_postion.x = msg.pose.pose.position.x
-        self.current_postion.y = msg.pose.pose.position.y
+        current_x = msg.pose.pose.position.x
+        current_y = msg.pose.pose.position.y
+
+        current_time = msg.header.stamp
+        if current_time.to_sec() <= 0.0:
+            current_time = rospy.Time.now()
+
+        if self.prev_odom_time is not None:
+            dt = (current_time - self.prev_odom_time).to_sec()
+            if dt > 0.001:
+                dx = current_x - self.prev_odom_x
+                dy = current_y - self.prev_odom_y
+                self.pose_velocity_kph = sqrt(dx * dx + dy * dy) / dt * 3.6
+                if self.pose_velocity_kph < 0.05:
+                    self.pose_velocity_kph = 0.0
+
+        self.prev_odom_time = current_time
+        self.prev_odom_x = current_x
+        self.prev_odom_y = current_y
+
+        self.current_postion.x = current_x
+        self.current_postion.y = current_y
         
         odom_quaternion = (msg.pose.pose.orientation.x, msg.pose.pose.orientation.y, msg.pose.pose.orientation.z, msg.pose.pose.orientation.w)
         _, _, self.vehicle_yaw = euler_from_quaternion(odom_quaternion)
         
         vx = msg.twist.twist.linear.x
         vy = msg.twist.twist.linear.y
-        self.current_velocity_kph = sqrt(vx**2 + vy**2) * 3.6
+        self.twist_velocity_kph = sqrt(vx**2 + vy**2) * 3.6
+        if self.twist_velocity_kph > 0.05:
+            self.current_velocity_kph = self.twist_velocity_kph
+            self.current_velocity_source = "odom_twist"
+        else:
+            self.current_velocity_kph = self.pose_velocity_kph
+            self.current_velocity_source = "odom_pose_delta"
+
+    def speed_source(self):
+        return self.current_velocity_source
 
     def get_current_waypoint(self, global_path):
         min_dist = float('inf')        
