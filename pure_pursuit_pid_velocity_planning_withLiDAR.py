@@ -92,8 +92,7 @@ class pure_pursuit:
         self.velocity_list = []
 
         rospack = rospkg.RosPack()
-        # [수정된 부분] team_9 -> beginner_tutorials 로 변경하여 경로 탐색 에러 해결
-        pkg_path = rospack.get_path('beginner_tutorials') 
+        pkg_path = rospack.get_path('team_9') 
         full_path = pkg_path + '/path/' + self.path_file
         self.load_global_path(full_path)
 
