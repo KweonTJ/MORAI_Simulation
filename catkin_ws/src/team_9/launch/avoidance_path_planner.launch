@@ -1,5 +1,5 @@
 <launch>
-    <node pkg="team9_pkg" type="avoidance_path_planner.py" name="avoidance_path_planner" output="screen">
+    <node pkg="team_9" type="avoidance_path_planner.py" name="avoidance_path_planner" output="screen">
         <param name="local_path_topic" value="/local_path" />
         <param name="planning_path_topic" value="/planning_path" />
         <param name="obstacle_position_topic" value="/obstacle_position_map" />

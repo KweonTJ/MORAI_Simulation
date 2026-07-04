@@ -20,9 +20,9 @@ class read_path_pub :
         
 
         rospack=rospkg.RosPack()
-        pkg_path=rospack.get_path('beginner_tutorials')
+        pkg_path=rospack.get_path('team_9')
         # ★ 사용하는 path로 이름 변경
-        full_path=pkg_path+'/test.txt'
+        full_path=pkg_path+'/path/path.txt'
         self.f=open(full_path,'r')
         lines=self.f.readlines()
 

@@ -71,6 +71,6 @@ class pathMaker :
 
 if __name__ == '__main__' :
     try:
-        p_m=pathMaker("beginner_tutorials", "test")
+        p_m=pathMaker("team_9", "path/path")
     except rospy.ROSInternalException:
         pass

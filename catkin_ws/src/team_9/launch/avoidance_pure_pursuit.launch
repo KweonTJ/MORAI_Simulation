@@ -1,5 +1,5 @@
 <launch>
-    <node pkg="team9_pkg" type="avoidance_pure_pursuit.py" name="avoidance_pure_pursuit" output="screen">
+    <node pkg="team_9" type="avoidance_pure_pursuit.py" name="avoidance_pure_pursuit" output="screen">
 
         <!-- planning_path -->
         <param name="path_topic" value="/planning_path" />

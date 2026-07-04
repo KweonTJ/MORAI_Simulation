@@ -1,5 +1,5 @@
 <launch>
-    <node pkg="team9_pkg" type="avoidance_decision.py" name="avoidance_decision" output="screen">
+    <node pkg="team_9" type="avoidance_decision.py" name="avoidance_decision" output="screen">
         <!-- 입력 토픽 -->
         <param name="obstacle_topic" value="/confirmed_obstacle_positions" />
         <param name="local_path_topic" value="/local_path" />

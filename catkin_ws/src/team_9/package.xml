@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <package format="2">
-  <name>team9_pkg</name>
+  <name>team_9</name>
   <version>0.0.0</version>
-  <description>The team9_pkg package for MORAI ROS autonomous driving practice.</description>
+  <description>The team_9 package for MORAI ROS autonomous driving practice.</description>
 
   <maintainer email="a@todo.todo">a</maintainer>
 

@@ -45,7 +45,7 @@ class pure_pursuit:
         self.global_path = Path()
 
         rospack = rospkg.RosPack()
-        pkg_path = rospack.get_path('beginner_tutorials')
+        pkg_path = rospack.get_path('team_9')
         full_path = pkg_path + '/path/path.txt'
 
         try:
