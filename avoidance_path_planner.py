@@ -423,11 +423,16 @@ class AvoidancePathPlanner:
         self.planning_path_pub.publish(publish_path)
 
         if self.enable_log:
-            # ★ 생성된 최종 경로 포인트 중 전방 3개의 좌표 추출
+            # ★ [요청 반영] 앞 3개만 찍던 것 -> 확정되어 실제로 퍼블리시된 경로 포인트 전체를 다 찍도록 변경
+            #    장애물 없을 때 local_path 그대로 나가는지 / offset 적용이 경로 끝까지 제대로 반영되는지
+            #    전체 좌표로 직접 눈으로 확인하기 위함
             path_coords_str = "경로 데이터 없음"
+            total_pts = 0
+
             if publish_path and len(publish_path.poses) > 0:
-                sample_pts = publish_path.poses[:3]
-                path_coords_str = "".join([f"\n  -> Pt {idx+1}: X: {p.pose.position.x:.2f}, Y: {p.pose.position.y:.2f}" for idx, p in enumerate(sample_pts)])
+                total_pts = len(publish_path.poses)
+                all_pts = publish_path.poses
+                path_coords_str = "".join([f"\n  -> Pt {idx+1}: X: {p.pose.position.x:.2f}, Y: {p.pose.position.y:.2f}" for idx, p in enumerate(all_pts)])
 
             # ★ [요청 사항 반영] True/False 출력을 직관적인 ON / OFF 문자로 치환
             trigger_status = "ON" if self.avoidance_trigger else "OFF"
@@ -443,7 +448,7 @@ class AvoidancePathPlanner:
                 f"target_offset     : {target_offset:.2f} m\n"
                 f"current_offset    : {self.current_offset:.2f} m\n"
                 f"obstacles_alive   : {len(self.obstacles)}\n"
-                f"[Avoidance Path] 생성된 경로 포인트 (앞에서부터 3개):{path_coords_str}\n"
+                f"[Avoidance Path] 총 포인트 수: {total_pts}개{path_coords_str}\n"
                 "=========================================="
             )
 
