@@ -1,0 +1,22 @@
+<launch>
+    <node pkg="team9_pkg" type="avoidance_pure_pursuit.py" name="avoidance_pure_pursuit" output="screen">
+
+        <!-- planning_path -->
+        <param name="path_topic" value="/planning_path" />
+
+        <param name="odom_topic" value="/odom" />
+        <param name="ctrl_cmd_topic" value="ctrl_cmd_0" />
+
+        <!-- 20km/h 유지 -->
+        <param name="target_velocity" value="20.0" />
+
+        <param name="vehicle_length" value="0.75" />
+        <param name="lfd_gain" value="0.78" />
+        <param name="min_lfd" value="5.0" />
+        <param name="max_lfd" value="30.0" />
+
+        <param name="control_rate" value="50.0" />
+        <param name="enable_log" value="true" />
+
+    </node>
+</launch>

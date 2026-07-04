@@ -1,5 +1,5 @@
 <launch>
-    <node pkg="lidar_pkg" type="lidar_clustering.py" name="lidar_clustering" output="screen">
+    <node pkg="team9_pkg" type="lidar_clustering.py" name="lidar_clustering" output="screen">
         <param name="ransac_threshold" value="0.04" /> #0.02
         <param name="min_cluster_size" value="2" />
         <param name="min_samples" value="2" />
