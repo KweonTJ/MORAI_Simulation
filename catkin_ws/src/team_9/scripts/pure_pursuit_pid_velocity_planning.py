@@ -3,7 +3,7 @@
 
 import rospy
 import rospkg
-from math import cos, sin, sqrt, pow, atan2
+from math import cos, sin, sqrt, pow, atan2, pi
 from geometry_msgs.msg import Point, PoseStamped
 from nav_msgs.msg import Odometry, Path
 from morai_msgs.msg import CtrlCmd
@@ -15,106 +15,335 @@ from tf.transformations import euler_from_quaternion
 class pure_pursuit:
     def __init__(self):
         rospy.init_node('pure_pursuit', anonymous=True)
-        
-        # 📍 차량 상태 구독 (/odom 토픽)
-        rospy.Subscriber("/odom", Odometry, self.odom_callback)
-        self.ctrl_cmd_pub = rospy.Publisher('ctrl_cmd_0', CtrlCmd, queue_size=1)
 
-        # 🚥 YOLO 신호등 인식 결과 구독
-        self.is_started = False
-        rospy.Subscriber('/yolo_detections', Int32, self.traffic_light_callback)
+        self.odom_topic = rospy.get_param("~odom_topic", "/odom")
+        self.cmd_topic = rospy.get_param("~cmd_topic", "/ctrl_cmd_0")
+        self.yolo_topic = rospy.get_param("~yolo_topic", "/yolo_detections")
+        self.path_file = rospy.get_param("~path_file", "path.txt")
+        self.longitudinal_mode = rospy.get_param("~longitudinal_mode", "velocity").lower()
+        if self.longitudinal_mode not in ["velocity", "pid_accel"]:
+            rospy.logwarn(
+                "[pure_pursuit_pid] unknown longitudinal_mode=%s, fallback to velocity",
+                self.longitudinal_mode
+            )
+            self.longitudinal_mode = "velocity"
+
+        self.control_rate = rospy.get_param("~control_rate", 30.0)
+        self.vehicle_length = rospy.get_param("~vehicle_length", 1.04)
+        self.lfd = 8.0
+        self.min_lfd = rospy.get_param("~min_lfd", 3.0)
+        self.max_lfd = rospy.get_param("~max_lfd", 12.0)
+        self.lfd_gain = rospy.get_param("~lfd_gain", 0.30)
+        self.steering_gain = rospy.get_param("~steering_gain", 1.25)
+        self.target_velocity = rospy.get_param("~target_velocity", 19.5)
+        self.max_steer_deg = rospy.get_param("~max_steer_deg", 30.0)
+        self.steering_rate_limit_deg = rospy.get_param("~steering_rate_limit_deg", 40.0)
+
+        self.start_signal_id = rospy.get_param("~start_signal_id", 3)
+        self.use_traffic_light_start = rospy.get_param("~use_traffic_light_start", True)
+        self.is_started = not self.use_traffic_light_start
+
+        self.enable_path_finish_stop = rospy.get_param("~enable_path_finish_stop", True)
+        self.finish_waypoint_margin = rospy.get_param("~finish_waypoint_margin", 0)
+        self.is_finished = False
+
+        rospy.Subscriber(self.odom_topic, Odometry, self.odom_callback)
+        rospy.Subscriber(self.yolo_topic, Int32, self.traffic_light_callback)
+        self.ctrl_cmd_pub = rospy.Publisher(self.cmd_topic, CtrlCmd, queue_size=1)
 
         self.ctrl_cmd_msg = CtrlCmd()
-        self.ctrl_cmd_msg.longlCmdType = 1
+        self.ctrl_cmd_msg.longlCmdType = 2
 
         self.is_odom = False 
         self.is_path = False
+        self.is_look_forward_point = False
 
         self.forward_point = Point()
         self.current_postion = Point()
+        self.twist_velocity_kph = 0.0
+        self.pose_velocity_kph = 0.0
         self.current_velocity_kph = 0.0
-
-        self.vehicle_length = 1.0
-        self.lfd = 8.0
-        self.min_lfd = 5.0
-        self.max_lfd = 30.0
-        self.lfd_gain = 0.78
-        self.target_velocity = 20.0
+        self.current_velocity_source = "odom_pose_delta"
+        self.current_steering = 0.0
+        self.current_waypoint = -1
+        self.forward_waypoint = -1
+        self.vehicle_yaw = 0.0
+        self.prev_odom_time = None
+        self.prev_odom_x = None
+        self.prev_odom_y = None
 
         self.pid = pidControl()
+        self.pid.controlTime = 1.0 / self.control_rate
+        self.pid.p_gain = rospy.get_param("~p_gain", self.pid.p_gain)
+        self.pid.i_gain = rospy.get_param("~i_gain", self.pid.i_gain)
+        self.pid.d_gain = rospy.get_param("~d_gain", self.pid.d_gain)
+
         self.global_path = Path()
+        self.global_path.header.frame_id = "map"
+        self.velocity_list = []
 
         rospack = rospkg.RosPack()
         pkg_path = rospack.get_path('team_9')
-        full_path = pkg_path + '/path/path.txt'
-
-        try:
-            with open(full_path, 'r') as f:
-                lines = f.readlines()
-                for line in lines:
-                    tmp = line.split()
-                    pose = PoseStamped()
-                    pose.pose.position.x = float(tmp[0])
-                    pose.pose.position.y = float(tmp[1])
-                    pose.pose.position.z = float(tmp[2])
-                    self.global_path.poses.append(pose)
-            self.is_path = True
-        except Exception as e:
-            pass
+        full_path = pkg_path + '/path/' + self.path_file
+        self.load_global_path(full_path)
 
         if self.is_path:
             self.vel_planning = velocityPlanning(self.target_velocity / 3.6, 0.15)
             self.velocity_list = self.vel_planning.curvedBaseVelocity(self.global_path, 50)
+            rospy.loginfo(
+                "[pure_pursuit_pid] velocity planning ready: %d points, target %.1fkm/h",
+                len(self.velocity_list),
+                self.target_velocity
+            )
 
-        rate = rospy.Rate(30)
+        rospy.loginfo(
+            "[pure_pursuit_pid] odom=%s cmd=%s yolo=%s start_gate=%s longitudinal_mode=%s",
+            self.odom_topic,
+            self.cmd_topic,
+            self.yolo_topic,
+            self.use_traffic_light_start,
+            self.longitudinal_mode
+        )
+
+        self.main_loop()
+
+    def load_global_path(self, full_path):
+        try:
+            with open(full_path, 'r') as f:
+                for line_no, line in enumerate(f, start=1):
+                    tmp = line.split()
+                    if not tmp or tmp[0].startswith("#"):
+                        continue
+                    if len(tmp) < 2:
+                        rospy.logwarn(
+                            "[pure_pursuit_pid] skip invalid path line %d: %s",
+                            line_no,
+                            line.strip()
+                        )
+                        continue
+
+                    pose = PoseStamped()
+                    pose.pose.position.x = float(tmp[0])
+                    pose.pose.position.y = float(tmp[1])
+                    pose.pose.position.z = float(tmp[2]) if len(tmp) >= 3 else 0.0
+                    pose.pose.orientation.w = 1.0
+                    self.global_path.poses.append(pose)
+
+            self.is_path = len(self.global_path.poses) > 0
+            if self.is_path:
+                rospy.loginfo(
+                    "[pure_pursuit_pid] loaded global path: %s (%d poses)",
+                    full_path,
+                    len(self.global_path.poses)
+                )
+            else:
+                rospy.logerr("[pure_pursuit_pid] global path is empty: %s", full_path)
+
+        except Exception as e:
+            self.is_path = False
+            rospy.logerr("[pure_pursuit_pid] failed to load global path: %s (%s)", full_path, e)
+
+    def main_loop(self):
+        rate = rospy.Rate(self.control_rate)
         while not rospy.is_shutdown():
-            if self.is_path and self.is_odom:
-                
-                # 🚥 신호 대기 로직
-                if not self.is_started:
-                    self.ctrl_cmd_msg.steering = 0.0
-                    self.ctrl_cmd_msg.accel = 0.0
-                    self.ctrl_cmd_msg.brake = 1.0
-                    self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
-                    
-                    # 🔥 차가 멈춰있는 동안 PID 제어기 내부의 누적 오차 초기화!
-                    # (pidControl 클래스 내부에 에러 변수가 error_sum, prev_error 등이라면 그에 맞게 이름 변경)
-                    try:
-                        self.pid.error_sum = 0.0
-                        self.pid.prev_error = 0.0
-                    except:
-                        pass # 속성 이름이 다를 경우 확인 후 수정
-                        
-                    rate.sleep()
-                    continue
+            if not self.is_path or len(self.global_path.poses) == 0 or not self.is_odom:
+                self.pid.reset()
+                self.publish_stop()
+                rospy.loginfo_throttle(
+                    1.0,
+                    "[pure_pursuit_pid] waiting... is_path=%s is_odom=%s",
+                    self.is_path,
+                    self.is_odom
+                )
+                rate.sleep()
+                continue
+
+            if not self.is_started:
+                self.pid.reset()
+                self.publish_stop()
+                rospy.loginfo_throttle(
+                    1.0,
+                    "[pure_pursuit_pid] waiting for YOLO start signal id=%s",
+                    self.start_signal_id
+                )
+                rate.sleep()
+                continue
+
+            self.current_waypoint = self.get_current_waypoint(self.global_path)
+            if self.current_waypoint < 0:
+                self.pid.reset()
+                self.publish_stop()
+                rospy.logwarn_throttle(1.0, "[pure_pursuit_pid] current waypoint not found")
+                rate.sleep()
+                continue
+
+            if self.enable_path_finish_stop and self.is_path_finished():
+                self.is_finished = True
+
+            if self.is_finished:
+                self.pid.reset()
+                self.publish_stop()
+                rospy.loginfo_throttle(
+                    1.0,
+                    "[pure_pursuit_pid] path finish reached: wp=%d/%d",
+                    self.current_waypoint,
+                    len(self.global_path.poses) - 1
+                )
+                rate.sleep()
+                continue
+
+            target_steering = self.calc_pure_pursuit()
+            if not self.is_look_forward_point:
+                self.pid.reset()
+                self.publish_stop()
+                rospy.logwarn_throttle(1.0, "[pure_pursuit_pid] forward point not found")
+                rate.sleep()
+                continue
+
+            self.current_steering = self.apply_steering_rate_limit(target_steering)
+
+            target_velocity_kph = self.get_target_velocity_kph()
+            self.publish_drive_cmd(target_velocity_kph)
+
+            rospy.loginfo_throttle(
+                0.5,
+                "[pure_pursuit_pid] wp=%d target_wp=%d lfd=%.2f target=%.1fkm/h current=%.1fkm/h(%s) steering=%.3f mode=%s velocity=%.1f accel=%.2f brake=%.2f",
+                self.current_waypoint,
+                self.forward_waypoint,
+                self.lfd,
+                target_velocity_kph,
+                self.current_velocity_kph,
+                self.speed_source(),
+                self.current_steering,
+                self.longitudinal_mode,
+                self.ctrl_cmd_msg.velocity,
+                self.ctrl_cmd_msg.accel,
+                self.ctrl_cmd_msg.brake
+            )
+
+            rate.sleep()
+
+    def publish_stop(self):
+        self.current_steering = 0.0
+        self.ctrl_cmd_msg.longlCmdType = 2 if self.longitudinal_mode == "velocity" else 1
+        self.ctrl_cmd_msg.velocity = 0.0
+        self.ctrl_cmd_msg.steering = 0.0
+        self.ctrl_cmd_msg.accel = 0.0
+        self.ctrl_cmd_msg.brake = 1.0
+        self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
+
+    def publish_drive_cmd(self, target_velocity_kph):
+        self.ctrl_cmd_msg.steering = self.current_steering
+
+        if target_velocity_kph <= 0.1:
+            self.pid.reset()
+            self.ctrl_cmd_msg.longlCmdType = 2 if self.longitudinal_mode == "velocity" else 1
+            self.ctrl_cmd_msg.velocity = 0.0
+            self.ctrl_cmd_msg.accel = 0.0
+            self.ctrl_cmd_msg.brake = 1.0
+            self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
+            return
+
+        if self.longitudinal_mode == "pid_accel":
+            accel_cmd = self.pid.pid(target_velocity_kph, self.current_velocity_kph)
+            self.ctrl_cmd_msg.longlCmdType = 1
+            self.ctrl_cmd_msg.velocity = 0.0
+            if accel_cmd >= 0.0:
+                self.ctrl_cmd_msg.accel = min(accel_cmd, 1.0)
+                self.ctrl_cmd_msg.brake = 0.0
+            else:
+                self.ctrl_cmd_msg.accel = 0.0
+                self.ctrl_cmd_msg.brake = min(abs(accel_cmd), 1.0)
+        else:
+            self.pid.reset()
+            self.ctrl_cmd_msg.longlCmdType = 2
+            self.ctrl_cmd_msg.velocity = target_velocity_kph
+            self.ctrl_cmd_msg.accel = 0.0
+            self.ctrl_cmd_msg.brake = 0.0
+
+        self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
+
+    def is_path_finished(self):
+        if len(self.global_path.poses) == 0 or self.current_waypoint < 0:
+            return False
+
+        last_waypoint = len(self.global_path.poses) - 1
+        return last_waypoint - self.current_waypoint <= self.finish_waypoint_margin
+
+    def get_target_velocity_kph(self):
+        target_velocity_kph = self.target_velocity
+        if 0 <= self.current_waypoint < len(self.velocity_list):
+            target_velocity_kph = min(
+                target_velocity_kph,
+                self.velocity_list[self.current_waypoint] * 3.6
+            )
+        return max(0.0, target_velocity_kph)
+
+    def apply_steering_rate_limit(self, target_steering):
+        max_step = (self.steering_rate_limit_deg * pi / 180.0) / self.control_rate
+        delta = target_steering - self.current_steering
+        if abs(delta) <= max_step:
+            return target_steering
+        return self.current_steering + (max_step if delta > 0.0 else -max_step)
 
     # 🚥 YOLO 콜백 함수
     def traffic_light_callback(self, msg):
         if self.is_started:
             return
-        TARGET_YOLO_CLASS = 3  
-        if msg.data == TARGET_YOLO_CLASS:
-            rospy.loginfo("🟢 [YOLO] '직좌 신호' 검출! 주행 시작")
+        if msg.data == self.start_signal_id:
+            rospy.loginfo("[YOLO] start signal detected: id=%s", msg.data)
             self.is_started = True
 
     # 📍 Odom 콜백 함수
     def odom_callback(self, msg):
         self.is_odom = True
-        self.current_postion.x = msg.pose.pose.position.x
-        self.current_postion.y = msg.pose.pose.position.y
+        current_x = msg.pose.pose.position.x
+        current_y = msg.pose.pose.position.y
+
+        current_time = msg.header.stamp
+        if current_time.to_sec() <= 0.0:
+            current_time = rospy.Time.now()
+
+        if self.prev_odom_time is not None:
+            dt = (current_time - self.prev_odom_time).to_sec()
+            if dt > 0.001:
+                dx = current_x - self.prev_odom_x
+                dy = current_y - self.prev_odom_y
+                self.pose_velocity_kph = sqrt(dx * dx + dy * dy) / dt * 3.6
+                if self.pose_velocity_kph < 0.05:
+                    self.pose_velocity_kph = 0.0
+
+        self.prev_odom_time = current_time
+        self.prev_odom_x = current_x
+        self.prev_odom_y = current_y
+
+        self.current_postion.x = current_x
+        self.current_postion.y = current_y
         
         odom_quaternion = (msg.pose.pose.orientation.x, msg.pose.pose.orientation.y, msg.pose.pose.orientation.z, msg.pose.pose.orientation.w)
         _, _, self.vehicle_yaw = euler_from_quaternion(odom_quaternion)
         
         vx = msg.twist.twist.linear.x
         vy = msg.twist.twist.linear.y
-        self.current_velocity_kph = sqrt(vx**2 + vy**2) * 3.6
+        self.twist_velocity_kph = sqrt(vx**2 + vy**2) * 3.6
+        if self.twist_velocity_kph > 0.05:
+            self.current_velocity_kph = self.twist_velocity_kph
+            self.current_velocity_source = "odom_twist"
+        else:
+            self.current_velocity_kph = self.pose_velocity_kph
+            self.current_velocity_source = "odom_pose_delta"
+
+    def speed_source(self):
+        return self.current_velocity_source
 
     def get_current_waypoint(self, global_path):
         min_dist = float('inf')        
         current_waypoint = -1
-        
-        if hasattr(self, 'prev_waypoint'):
+
+        if len(global_path.poses) == 0:
+            return current_waypoint
+
+        if hasattr(self, 'prev_waypoint') and self.prev_waypoint >= 0:
             start_idx = max(0, self.prev_waypoint - 20)
             end_idx = min(len(global_path.poses), self.prev_waypoint + 80)
         else:
@@ -133,21 +362,14 @@ class pure_pursuit:
         return current_waypoint
 
     def calc_pure_pursuit(self):
-        current_vel_mps = self.current_velocity_kph / 3.6
-
         virtual_vel = max(self.current_velocity_kph, 10.0) 
         self.lfd = self.lfd_gain * virtual_vel
     
-        # lfd min/max 클리핑 (이미 있다면 그대로 유지)
         self.lfd = max(self.min_lfd, min(self.max_lfd, self.lfd))
-        
-        if self.lfd < self.min_lfd: 
-            self.lfd = self.min_lfd
-        elif self.lfd > self.max_lfd:
-            self.lfd = self.max_lfd
-        
+
         vehicle_position = self.current_postion
         self.is_look_forward_point = False
+        self.forward_waypoint = -1
 
         translation = [vehicle_position.x, vehicle_position.y]
 
@@ -169,16 +391,19 @@ class pure_pursuit:
                 dis = sqrt(pow(local_path_point[0], 2) + pow(local_path_point[1], 2))
                 if dis >= self.lfd:
                     self.forward_point = path_point
+                    self.forward_waypoint = i
                     self.is_look_forward_point = True
                     break
         
         if self.is_look_forward_point:
             theta = atan2(local_path_point[1], local_path_point[0])
             steering = atan2((2 * self.vehicle_length * sin(theta)), self.lfd)
-        else:
-            steering = 0.0
+            steering *= self.steering_gain
+            max_steer = self.max_steer_deg * pi / 180.0
+            steering = float(np.clip(steering, -max_steer, max_steer))
+            return steering
 
-        return steering
+        return 0.0
 
 
 class pidControl:
@@ -189,6 +414,10 @@ class pidControl:
         self.prev_error = 0
         self.i_control = 0
         self.controlTime = 0.02
+
+    def reset(self):
+        self.prev_error = 0.0
+        self.i_control = 0.0
 
     def pid(self, target_vel, current_vel):
         error = target_vel - current_vel
