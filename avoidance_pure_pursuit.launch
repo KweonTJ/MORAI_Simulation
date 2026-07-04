@@ -1,0 +1,83 @@
+<launch>
+    <node pkg="team9" type="avoidance_pure_pursuit.py" name="avoidance_pure_pursuit" output="screen">
+
+        <!-- 제어 루프 주기(Hz). 30Hz면 1초에 30번 제어 명령을 계산함. 올리면 반응은 빨라지지만 CPU 부담이 커질 수 있음 -->
+        <param name="control_rate" value="30.0" />
+
+        <!-- 차량 휠베이스(m). 앞바퀴 축과 뒷바퀴 축 사이 거리. Pure Pursuit 조향각 계산에 직접 사용됨 -->
+        <param name="vehicle_length" value="1.04" />
+
+        <!-- 전방주시거리(LFD) 최소값(m). 속도가 낮거나 계산된 LFD가 너무 작을 때 이 값으로 제한함 -->
+        <param name="min_lfd" value="3.0" />
+
+        <!-- 전방주시거리(LFD) 최대값(m). 속도가 높을 때 너무 먼 지점을 보지 않도록 제한함 -->
+        <param name="max_lfd" value="12.0" />
+
+        <!-- 속도에 따라 LFD를 키우는 게인. 보통 LFD = 속도 × lfd_gain 형태로 사용됨 -->
+        <param name="lfd_gain" value="0.30" />
+
+        <!-- 최소 LFD를 적용할 기준 속도(km/h). 이 속도 이하에서는 LFD가 과하게 작아지지 않도록 min_lfd를 사용함 -->
+        <param name="min_lfd_speed_kph" value="10.0" />
+
+        <!-- 계산된 조향각에 곱하는 보정 게인. 1보다 크면 더 많이 꺾고, 1보다 작으면 덜 꺾음 -->
+        <param name="steering_gain" value="1.25" />
+
+        <!-- 조향각 최대 제한(deg). 계산된 조향각이 이 값을 넘으면 제한해서 급조향을 막음 -->
+        <param name="max_steer_deg" value="30.0" />
+
+        <!-- 조향각 변화율 제한(deg/s). 한 번에 조향이 확 바뀌지 않도록 제한함. 60이면 회피 구간에서 조향이 비교적 빠르게 따라감 -->
+        <param name="steering_rate_limit_deg" value="60.0" />
+
+        <!-- 기본 목표 속도(km/h). 장애물 회피가 아닐 때 유지하려는 주행 속도. 현재 설정은 약 20km/h 주행용 -->
+        <param name="target_velocity" value="19.5" />
+
+        <!-- 노면 마찰계수. 곡률 기반 제한 속도 계산에 사용됨. 낮게 잡으면 코너에서 더 보수적으로 감속함 -->
+        <param name="road_friction" value="0.15" />
+
+        <!-- 곡률 계산에 사용할 전방 경로 점 개수. 크게 잡으면 앞쪽 경로를 넓게 보고 속도 제한을 계산함 -->
+        <param name="curve_point_num" value="50" />
+
+        <!-- 속도 PID 제어의 P 게인. 목표 속도와 현재 속도 차이에 비례해서 가감속 명령을 만듦 -->
+        <param name="p_gain" value="0.5" />
+
+        <!-- 속도 PID 제어의 I 게인. 속도 오차가 오래 남을 때 누적 보정함. 현재는 0이라 적분 제어를 거의 사용하지 않음 -->
+        <param name="i_gain" value="0.00" />
+
+        <!-- 속도 PID 제어의 D 게인. 속도 오차 변화량을 보고 오버슈트를 줄이는 역할을 함 -->
+        <param name="d_gain" value="0.03" />
+
+        <!-- 속도 스파이크 제한값(kph/s). 현재 속도가 비정상적으로 급변하면 노이즈로 보고 필터링하는 기준 -->
+        <param name="max_accel_kph_per_s" value="15.0" />
+
+        <!-- 속도 저역통과 필터 계수(0~1). 작을수록 속도값이 부드러워지지만 반응이 느려짐 -->
+        <param name="vel_filter_alpha" value="0.3" />
+
+        <!-- 전역 경로 토픽 이름. path_pub 또는 read_path_pub에서 발행하는 /global_path를 받아옴 -->
+        <param name="global_path_topic" value="/global_path" />
+
+        <!-- 오도메트리 토픽 이름. 현재 차량 위치, 자세, 속도 정보를 받는 토픽 -->
+        <param name="odom_topic" value="/odom" />
+
+        <!-- MORAI 차량 제어 명령 토픽 이름. 조향, 속도, 가속, 브레이크 명령이 이 토픽으로 발행됨. 앞에 /가 있으므로 절대 토픽 /ctrl_cmd_0으로 발행됨 -->
+        <param name="cmd_topic" value="/ctrl_cmd_0" />
+
+        <!-- 회피 경로 lateral offset(m). 부호 규약은 보통 (+) 왼쪽, (-) 오른쪽. 현재 -2.61이므로 오른쪽으로 약 2.61m 회피 -->
+        <param name="avoidance_offset_m" value="-2.61" />
+
+        <!-- 회피 진입 offset 변화 속도(m/s). 값이 클수록 목표 회피 오프셋까지 빠르게 이동함. 너무 작으면 장애물 전에 충분히 못 피할 수 있음 -->
+        <param name="offset_rate_m_per_s" value="1.3" />
+
+        <!-- 복귀 offset 변화 속도(m/s). 회피 후 원래 경로로 돌아오는 속도. 진입보다 약간 느리게 설정해서 복귀를 안정적으로 만듦 -->
+        <param name="return_rate_m_per_s" value="1.0" />
+
+        <!-- 회피 중 목표 속도 제한(km/h). 회피 offset이 살아있는 동안 기본 target_velocity 대신 이 속도로 제한함 -->
+        <param name="avoidance_speed_kph" value="15.0" />
+
+        <!-- 디시전 노드의 회피 트리거 토픽. True가 들어오면 회피 상태로 들어가고 target offset을 avoidance_offset_m 쪽으로 보냄 -->
+        <param name="avoidance_trigger_topic" value="/avoidance_trigger" />
+
+        <!-- 디시전 노드의 복귀 신호 토픽. True가 들어오면 회피 offset을 0으로 줄이면서 원래 경로로 복귀함 -->
+        <param name="return_to_path_topic" value="/return_to_path" />
+
+    </node>
+</launch>
