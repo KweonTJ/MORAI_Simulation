@@ -1,20 +1,34 @@
 <launch>
-    <node pkg="lidar_pkg" type="lidar_clustering.py" name="lidar_clustering" output="screen">
-        <param name="ransac_threshold" value="0.2" />
+    <node pkg="team9" type="avoidance_lidar_clustering.py" name="avoidance_lidar_clustering" output="screen">
+        <param name="ransac_threshold" value="0.1" />
+        <param name="min_cluster_size" value="3" />
+        <param name="min_samples" value="2" />
+        <param name="cluster_selection_epsilon" value="0.4" />
+        <!-- ROI 범위 -->
+        <param name="roi_x_min" value="0.03" />
+        <param name="roi_x_max" value="20.00" />
+        <param name="roi_y_min" value="-3.5" /> 
+        <!-- 왼쪽 장애물은 볼 필요 없음 -->
+        <param name="roi_y_max" value="1.0" />  
+        <param name="roi_z_min" value="-0.6" />
+        <param name="roi_z_max" value="2.0" />
+        <!-- 장애물 높이 필터 -->
+        <param name="bbox_z_min" value="0.2" />
+        <param name="bbox_z_max" value="2.0" /> #1.5
+        <param name="bbox_x_max" value="4.0" />
+        <param name="bbox_y_max" value="4.0" />
         
-        <param name="min_cluster_size" value="10" />
-        <param name="min_samples" value="3" />
         
-        <param name="cluster_selection_epsilon" value="0.5" />
-
-        <param name="roi_x_min" value="1.0" />
-        <param name="roi_x_max" value="15.0" />
-        <param name="roi_y_min" value="-3.0" />
-        <param name="roi_y_max" value="3.0" />
-        
-        <param name="roi_z_min" value="-1.2" />
-        <param name="roi_z_max" value="5.0" />
-
+        <!-- 다중 프레임 트래킹 (20km/h 기준) -->
+        <param name="track_match_dist" value="0.6" />
+        <param name="track_confirm_count" value="1" />
+        <param name="track_max_miss" value="6" />
+        <!-- 연산 속도 개선 -->
+        <param name="voxel_size" value="0.05" />
+        <!-- 디버깅용 터미널/RViz -->
+        <param name="enable_terminal_log" value="true" />
+        <param name="enable_rviz_markers" value="true" />
+        <!-- 입력 LiDAR Topic -->
         <param name="lidar_topic" value="/velodyne_points" />
     </node>
 </launch>
