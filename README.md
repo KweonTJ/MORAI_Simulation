@@ -41,11 +41,8 @@
 ```
 roslaunch rosbridge_server rosbridge_websocket.launch
 ```
-- GPS, IMU 센서 네트워크 연결
-```
-rosrun beginner_tutorials gpsimu_parser.py
-```
+
 - launch 전체 노드 실행
 ```
-roslaunch <package><launch file>.launch
+roslaunch team_9 midterm_integrated.launch
 ```
