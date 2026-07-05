@@ -46,6 +46,9 @@ class pure_pursuit:
         self.start_signal_id = rospy.get_param("~start_signal_id", 3)
         self.use_traffic_light_start = rospy.get_param("~use_traffic_light_start", True)
         self.is_started = not self.use_traffic_light_start
+        
+        # 🔥 신호등 오인식 방지를 위한 카운터 변수 추가
+        self.signal_confirm_count = 0 
 
         self.enable_path_finish_stop = rospy.get_param("~enable_path_finish_stop", True)
         self.finish_waypoint_margin = rospy.get_param("~finish_waypoint_margin", 0)
@@ -303,6 +306,7 @@ class pure_pursuit:
             return target_steering
         return self.current_steering + (max_step if delta > 0.0 else -max_step)
 
+    # 🚥 YOLO 콜백 함수
     def traffic_light_callback(self, msg):
         if self.is_started:
             return
