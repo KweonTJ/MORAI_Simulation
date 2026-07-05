@@ -1,0 +1,147 @@
+<launch>
+    <arg name="cmd_topic" default="/ctrl_cmd_0" />
+    <arg name="target_velocity" default="19.0" />
+    <arg name="require_start_signal" default="true" />
+    <arg name="enable_log" default="true" />
+
+    <!-- 1. 기존 MORAI GPS/IMU -> /odom parser -->
+    <node pkg="team_9" type="gpsimu_parser.py" name="gpsimu_parser" output="screen" />
+
+    <!-- 2. YOLO 신호등 인식 -->
+    <node pkg="team_9" type="yolo_detection.py" name="yolo_detection" output="screen">
+        <param name="model_path" value="$(find team_9)/model/best.pt" />
+        <param name="image_topic" value="/image_jpeg/compressed" />
+    </node>
+
+    <!-- 3. LiDAR 장애물 인지 -->
+    <node pkg="team_9" type="midterm_lidar_obstacle_detector.py" name="midterm_lidar_obstacle_detector" output="screen">
+        <param name="lidar_topic" value="/velodyne_points" />
+        <param name="obstacle_frame" value="base_link" />
+        <param name="obstacle_topic" value="/midterm/confirmed_obstacles" />
+        <param name="marker_topic" value="/midterm/obstacle_markers" />
+
+        <param name="roi_x_min" value="0.3" />
+        <param name="roi_x_max" value="18.0" />
+        <param name="roi_y_min" value="-1.6" />
+        <param name="roi_y_max" value="1.6" />
+        <param name="roi_z_min" value="-0.7" />
+        <param name="roi_z_max" value="1.8" />
+        <param name="ground_remove_z" value="-0.50" />
+
+        <param name="voxel_size" value="0.08" />
+        <param name="cluster_tolerance" value="0.50" />
+        <param name="min_cluster_points" value="5" />
+        <param name="max_cluster_points" value="5000" />
+
+        <param name="min_cluster_height" value="0.20" />
+        <param name="max_cluster_height" value="2.2" />
+        <param name="min_cluster_top_z" value="-0.25" />
+        <param name="max_cluster_bottom_z" value="0.45" />
+        <param name="max_cluster_length" value="4.8" />
+        <param name="max_cluster_width" value="2.2" />
+
+        <param name="track_match_dist" value="1.2" />
+        <param name="track_confirm_count" value="2" />
+        <param name="track_max_miss" value="2" />
+
+        <param name="lidar_offset_x" value="0.35" />
+        <param name="lidar_offset_y" value="0.0" />
+        <param name="lidar_offset_z" value="0.62" />
+
+        <param name="enable_log" value="$(arg enable_log)" />
+    </node>
+
+    <!-- 4. 글로벌 패스 + 장애물 회피 로컬 패스 생성 -->
+    <node pkg="team_9" type="midterm_local_path_planner.py" name="midterm_local_path_planner" output="screen">
+        <param name="path_file" value="path.txt" />
+        <param name="odom_topic" value="/odom" />
+        <param name="obstacle_topic" value="/midterm/confirmed_obstacles" />
+
+        <param name="global_path_topic" value="/midterm/global_path" />
+        <param name="local_path_topic" value="/midterm/local_path" />
+        <param name="planning_path_topic" value="/planning_path" />
+
+        <param name="local_path_size" value="120" />
+        <param name="publish_rate" value="30.0" />
+        <param name="relocalize_distance" value="8.0" />
+
+        <param name="obstacle_timeout" value="0.35" />
+        <param name="obstacle_merge_distance" value="0.8" />
+        <param name="path_check_width" value="0.75" />
+        <param name="avoidance_start_distance" value="14.0" />
+        <param name="return_clear_distance" value="18.0" />
+        <param name="obstacle_y_sign" value="1.0" />
+        <param name="obstacle_lateral_deadband" value="0.05" />
+
+        <param name="left_avoid_offset" value="1.05" />
+        <param name="right_avoid_offset" value="-1.05" />
+        <param name="avoid_prepare_distance" value="4.0" />
+        <param name="obstacle_margin_distance" value="1.2" />
+        <param name="obstacle_clearance_distance" value="4.5" />
+        <param name="transition_distance" value="5.0" />
+        <param name="return_transition_distance" value="5.5" />
+
+        <param name="planning_mode_topic" value="/midterm/planning_mode" />
+        <param name="enable_path_smoothing" value="true" />
+        <param name="smoothing_window" value="5" />
+        <param name="smoothing_iterations" value="1" />
+
+        <param name="collision_check_width" value="0.75" />
+        <param name="avoidance_hold_time" value="0.3" />
+        <param name="return_hold_time" value="0.8" />
+        <param name="preferred_side" value="left" />
+
+        <param name="enable_log" value="$(arg enable_log)" />
+    </node>
+
+    <!-- 5. /planning_path 추종 제어 -->
+    <node pkg="team_9" type="midterm_planning_pure_pursuit_pid.py" name="midterm_planning_pure_pursuit_pid" output="screen">
+        <param name="path_topic" value="/planning_path" />
+        <param name="odom_topic" value="/odom" />
+        <param name="cmd_topic" value="$(arg cmd_topic)" />
+        <param name="yolo_topic" value="/yolo_detections" />
+        <param name="path_file" value="path.txt" />
+        <param name="planning_mode_topic" value="/midterm/planning_mode" />
+
+        <param name="require_start_signal" value="$(arg require_start_signal)" />
+        <rosparam param="start_signal_ids">[2, 3]</rosparam>
+
+        <param name="longitudinal_mode" value="velocity" />
+        <param name="target_velocity" value="$(arg target_velocity)" />
+        <param name="local_path_velocity" value="12.0" />
+
+        <param name="curve_slowdown" value="true" />
+        <param name="min_curve_velocity" value="12.0" />
+        <param name="heading_curve_slowdown" value="true" />
+        <param name="heading_lookahead_distance" value="8.0" />
+        <param name="heading_slowdown_start_deg" value="45.0" />
+        <param name="heading_slowdown_full_deg" value="140.0" />
+        <param name="heading_curve_velocity" value="12.0" />
+
+        <param name="vehicle_length" value="1.04" />
+        <param name="lfd_gain" value="0.26" />
+        <param name="min_lfd" value="3.6" />
+        <param name="max_lfd" value="6.2" />
+        <param name="max_lfd_speed_kph" value="22.0" />
+
+        <param name="steering_gain" value="0.95" />
+        <param name="steering_filter_alpha" value="0.55" />
+        <param name="yaw_filter_alpha" value="1.0" />
+        <param name="max_steer_deg" value="30.0" />
+        <param name="steering_rate_limit_deg" value="60.0" />
+
+        <param name="velocity_accel_limit_kph_s" value="14.0" />
+        <param name="velocity_decel_limit_kph_s" value="30.0" />
+        <param name="control_rate" value="30.0" />
+
+        <param name="enable_finish_stop" value="true" />
+        <param name="finish_tolerance" value="0.35" />
+        <param name="finish_waypoint_margin" value="8" />
+        <param name="finish_slowdown_waypoint_margin" value="40" />
+        <param name="finish_slowdown_velocity" value="8.0" />
+
+        <param name="relocalize_distance" value="8.0" />
+        <param name="global_path_min_ratio" value="0.8" />
+        <param name="enable_log" value="$(arg enable_log)" />
+    </node>
+</launch>

@@ -32,14 +32,10 @@ include_directories(
 
 catkin_install_python(PROGRAMS
   scripts/gpsimu_parser.py
-  scripts/global_path_pub.py
-  scripts/local_path_pub.py
-  scripts/lidar_clustering.py
   scripts/yolo_detection.py
   scripts/pure_pursuit_pid_velocity_planning.py
-  scripts/integrated_mission_controller.py
-  scripts/avoidance_decision.py
-  scripts/avoidance_path_planner.py
-  scripts/avoidance_pure_pursuit.py
+  scripts/midterm_lidar_obstacle_detector.py
+  scripts/midterm_local_path_planner.py
+  scripts/midterm_planning_pure_pursuit_pid.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )

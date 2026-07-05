@@ -47,6 +47,13 @@ class pure_pursuit:
         self.finish_waypoint_margin = rospy.get_param("~finish_waypoint_margin", 0)
         self.is_finished = False
 
+        # MORAI에서 차량을 path 시작점으로 다시 옮겼을 때 내부 상태 초기화
+        self.auto_reset_on_start_pose = rospy.get_param("~auto_reset_on_start_pose", True)
+        self.start_pose_reset_dist = rospy.get_param("~start_pose_reset_dist", 2.0)
+        self.start_pose_reset_wp_threshold = rospy.get_param("~start_pose_reset_wp_threshold", 50)
+        self._last_reset_time = rospy.Time(0)
+        self._reset_cooldown = rospy.Duration(2.0)
+
         rospy.Subscriber(self.odom_topic, Odometry, self.odom_callback)
         rospy.Subscriber(self.yolo_topic, Int32, self.traffic_light_callback)
         self.ctrl_cmd_pub = rospy.Publisher(self.cmd_topic, CtrlCmd, queue_size=1)
@@ -169,6 +176,14 @@ class pure_pursuit:
                 rate.sleep()
                 continue
 
+            self.check_auto_reset_on_start_pose()
+
+            if not self.is_started:
+                rate.sleep()
+                continue
+
+            self.current_waypoint = self.get_current_waypoint(self.global_path)
+
             self.current_waypoint = self.get_current_waypoint(self.global_path)
             if self.current_waypoint < 0:
                 self.pid.reset()
@@ -232,6 +247,34 @@ class pure_pursuit:
         self.ctrl_cmd_msg.brake = 1.0
         self.ctrl_cmd_pub.publish(self.ctrl_cmd_msg)
 
+    def reset_drive_state(self, wait_for_start_signal=True):
+        self.pid.reset()
+
+        self.is_finished = False
+        self.is_look_forward_point = False
+
+        self.current_steering = 0.0
+        self.current_waypoint = -1
+        self.forward_waypoint = -1
+
+        self.prev_waypoint = -1
+
+        self.prev_odom_time = None
+        self.prev_odom_x = None
+        self.prev_odom_y = None
+
+        self.twist_velocity_kph = 0.0
+        self.pose_velocity_kph = 0.0
+        self.current_velocity_kph = 0.0
+        self.current_velocity_source = "reset"
+
+        if wait_for_start_signal and self.use_traffic_light_start:
+            self.is_started = False
+        else:
+            self.is_started = True
+
+        self.publish_stop()
+
     def publish_drive_cmd(self, target_velocity_kph):
         self.ctrl_cmd_msg.steering = self.current_steering
 
@@ -269,6 +312,36 @@ class pure_pursuit:
 
         last_waypoint = len(self.global_path.poses) - 1
         return last_waypoint - self.current_waypoint <= self.finish_waypoint_margin
+
+    def check_auto_reset_on_start_pose(self):
+        if not self.auto_reset_on_start_pose:
+            return
+
+        if not self.is_path or len(self.global_path.poses) == 0:
+            return
+
+        now = rospy.Time.now()
+        if now - self._last_reset_time < self._reset_cooldown:
+            return
+
+        start_pose = self.global_path.poses[0].pose.position
+        dx = self.current_postion.x - start_pose.x
+        dy = self.current_postion.y - start_pose.y
+        dist_to_start = sqrt(dx * dx + dy * dy)
+
+        # 이미 시작부 근처를 정상 주행 중이면 리셋하지 않음
+        if 0 <= self.current_waypoint <= self.start_pose_reset_wp_threshold:
+            return
+
+        # 차량이 path 시작점 근처로 순간 이동한 경우 내부 상태 리셋
+        if dist_to_start <= self.start_pose_reset_dist:
+            rospy.logwarn(
+                "[pure_pursuit_pid] start pose detected again. reset internal drive state. dist=%.2f prev_wp=%s",
+                dist_to_start,
+                getattr(self, 'prev_waypoint', -1)
+            )
+            self._last_reset_time = now
+            self.reset_drive_state(wait_for_start_signal=True)
 
     def get_target_velocity_kph(self):
         target_velocity_kph = self.target_velocity
